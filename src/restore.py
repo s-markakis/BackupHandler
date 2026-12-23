@@ -271,6 +271,7 @@ def restore_backup(
     timestamp=None,
     encryption_passphrase=None,
     encryption_key_file=None,
+    qsafe_secret_key=None,
     ssh_password=None,
     s3_region=None,
     s3_access_key=None,
@@ -320,7 +321,13 @@ def restore_backup(
             ):
                 return False
             return _restore_local(
-                logger, Path(tmp_dir), to_path, timestamp, encryption_passphrase, encryption_key_file
+                logger,
+                Path(tmp_dir),
+                to_path,
+                timestamp,
+                encryption_passphrase,
+                encryption_key_file,
+                qsafe_secret_key=qsafe_secret_key,
             )
 
     # Remote S3 restore
@@ -336,7 +343,13 @@ def restore_backup(
             ):
                 return False
             return _restore_local(
-                logger, Path(tmp_dir), to_path, timestamp, encryption_passphrase, encryption_key_file
+                logger,
+                Path(tmp_dir),
+                to_path,
+                timestamp,
+                encryption_passphrase,
+                encryption_key_file,
+                qsafe_secret_key=qsafe_secret_key,
             )
 
     # Local restore
@@ -355,7 +368,7 @@ def restore_backup(
     if from_path.is_dir():
         # Check if backup contains encrypted files
         has_enc_files = any(from_path.rglob("*.enc"))
-        if has_enc_files and (encryption_passphrase or encryption_key_file):
+        if has_enc_files and (encryption_passphrase or encryption_key_file or qsafe_secret_key):
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_path = Path(tmp_dir)
                 # Copy backup to temp dir to avoid modifying original
@@ -367,10 +380,17 @@ def restore_backup(
                     timestamp,
                     encryption_passphrase,
                     encryption_key_file,
+                    qsafe_secret_key=qsafe_secret_key,
                 )
 
         return _restore_local(
-            logger, from_path, to_path, timestamp, encryption_passphrase, encryption_key_file
+            logger,
+            from_path,
+            to_path,
+            timestamp,
+            encryption_passphrase,
+            encryption_key_file,
+            qsafe_secret_key=qsafe_secret_key,
         )
 
     logger.error(f"Unsupported restore source: {from_dir}")
@@ -416,7 +436,15 @@ def _dry_run_restore(logger, from_dir, to_dir, timestamp):
 # ─── Local Restore Handlers ─────────────────────────────────────────────────
 
 
-def _restore_local(logger, from_path, to_path, timestamp, encryption_passphrase, encryption_key_file):
+def _restore_local(
+    logger,
+    from_path,
+    to_path,
+    timestamp,
+    encryption_passphrase,
+    encryption_key_file,
+    qsafe_secret_key=None,
+):
     """
     Perform a local restore with automatic encrypted file detection.
 
@@ -429,10 +457,14 @@ def _restore_local(logger, from_path, to_path, timestamp, encryption_passphrase,
     """
     all_decrypted = True
     has_enc_files = any(from_path.rglob("*.enc"))
-    if has_enc_files and (encryption_passphrase or encryption_key_file):
+    if has_enc_files and (encryption_passphrase or encryption_key_file or qsafe_secret_key):
         logger.info("Encrypted files detected. Decrypting before restore.")
         result = decrypt_directory(
-            from_path, passphrase=encryption_passphrase, key_file=encryption_key_file, logger=logger
+            from_path,
+            passphrase=encryption_passphrase,
+            key_file=encryption_key_file,
+            logger=logger,
+            qsafe_secret_key=qsafe_secret_key,
         )
         if result.failed:
             logger.error(

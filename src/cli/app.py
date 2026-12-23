@@ -156,6 +156,7 @@ def main():
             restore_config = {}
         enc_passphrase = restore_config.get("encryption_passphrase")
         enc_key_file = restore_config.get("encryption_key_file")
+        enc_qsafe_secret_key = restore_config.get("encryption_qsafe_secret_key")
 
         logger.info(f"Restoring from {args.from_dir} to {args.to_dir}")
         success = restore_backup(
@@ -165,6 +166,7 @@ def main():
             timestamp=args.restore_timestamp,
             encryption_passphrase=enc_passphrase,
             encryption_key_file=enc_key_file,
+            qsafe_secret_key=enc_qsafe_secret_key,
             ssh_password=restore_config.get("ssh_password"),
             s3_region=restore_config.get("s3_region"),
             s3_access_key=restore_config.get("s3_access_key"),

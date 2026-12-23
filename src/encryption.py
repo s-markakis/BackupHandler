@@ -1,5 +1,15 @@
 """
-encryption.py - AES-256-GCM Encryption at Rest
+encryption.py - Encryption at Rest (AES-256-GCM and Qsafe backends)
+
+Two backends share the ``.enc`` extension and are told apart on decrypt by
+their magic bytes, so a single restore handles either transparently:
+
+  * ``aes`` (default) — the AES-256-GCM streaming format documented below.
+  * ``qsafe`` — hybrid post-quantum public-key encryption (X25519 +
+    ML-KEM-1024 + AES-256-GCM) via the Qsafe project. The backup host needs
+    only recipient *public* keys to encrypt; the passphrase-wrapped secret
+    key is required only to decrypt and can live off-host. See
+    ``qsafe_backend.py``. Files start with "QSAFE00x".
 
 Provides file-level encryption and decryption for backup data using
 AES-256-GCM authenticated encryption. Supports two key sources:
@@ -41,6 +51,8 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from tqdm import tqdm
+
+from . import qsafe_backend
 
 # ─── Cryptographic constants ────────────────────────────────────────────────
 PBKDF2_ITERATIONS = 600_000  # OWASP-recommended minimum for HMAC-SHA256
@@ -245,17 +257,31 @@ def _dec_name(enc_path: Path) -> Path:
     return enc_path.with_suffix("")
 
 
-def encrypt_file(path, passphrase=None, key_file=None, key: EncryptionKey | None = None):
+def encrypt_file(
+    path,
+    passphrase=None,
+    key_file=None,
+    key: EncryptionKey | None = None,
+    backend: str = "aes",
+    qsafe_recipients: list[str] | None = None,
+):
     """
-    Encrypt a single file with AES-256-GCM.
+    Encrypt a single file.
 
     Writes an encrypted copy at ``<original>.enc`` and deletes the plaintext
-    original. Pass a prepared ``key`` to avoid re-running the passphrase KDF.
+    original. Backend ``aes`` (default) streams AES-256-GCM in the v2 format;
+    pass a prepared ``key`` to avoid re-running the passphrase KDF. Backend
+    ``qsafe`` encrypts to the given recipient public keys (post-quantum,
+    public-key) and ignores ``passphrase``/``key_file``/``key``.
 
     Returns:
         Path: Path to the newly created ``.enc`` file.
     """
     path = Path(path)
+    if backend == "qsafe":
+        return _encrypt_file_qsafe(path, qsafe_recipients or [])
+    if backend != "aes":
+        raise ValueError(f"Unknown encryption backend: {backend!r}. Use 'aes' or 'qsafe'.")
     if key is None:
         key = EncryptionKey.create(passphrase=passphrase, key_file=key_file)
     enc_path = encrypt_stream(path, _enc_name(path), key)
@@ -263,15 +289,61 @@ def encrypt_file(path, passphrase=None, key_file=None, key: EncryptionKey | None
     return enc_path
 
 
-def decrypt_file(enc_path, passphrase=None, key_file=None):
+def _encrypt_file_qsafe(path: Path, recipients: list[str]) -> Path:
+    """Encrypt one file to Qsafe recipients; tmp + os.replace keeps it atomic.
+
+    The ``.enc`` output is only published once fully written, and the
+    plaintext original is removed only after a successful replace — so a
+    crash leaves either the original or a complete ciphertext, never a
+    truncated one.
+    """
+    enc_path = _enc_name(path)
+    fd, tmp = _atomic_output(enc_path)
+    os.close(fd)
+    try:
+        qsafe_backend.encrypt_file_to(path, tmp, recipients)
+        shutil.copystat(path, tmp)
+        os.replace(tmp, enc_path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    path.unlink()
+    return enc_path
+
+
+def decrypt_file(enc_path, passphrase=None, key_file=None, qsafe_secret_key: str | None = None):
     """
     Decrypt a ``.enc`` file back to its original plaintext name and delete
     the encrypted copy.
 
+    The backend is auto-detected from the file's magic bytes: Qsafe files
+    ("QSAFE…") are decrypted with ``qsafe_secret_key`` + ``passphrase``;
+    everything else is AES (v1/v2).
+
     Raises:
-        cryptography.exceptions.InvalidTag: If the file is corrupted or the wrong key is used.
+        cryptography.exceptions.InvalidTag: If an AES file is corrupted or the wrong key is used.
+        ValueError: If the file is a Qsafe ciphertext but no ``qsafe_secret_key`` is given.
     """
     enc_path = Path(enc_path)
+    with open(enc_path, "rb") as f:
+        head = f.read(max(len(MAGIC), len(qsafe_backend.QSAFE_MAGIC)))
+    if qsafe_backend.is_qsafe_data(head):
+        if not qsafe_secret_key:
+            raise ValueError(
+                "File was encrypted with Qsafe but no qsafe_secret_key was provided. "
+                "Set [ENCRYPTION] qsafe_secret_key to the secret key path."
+            )
+        out_path = _dec_name(enc_path)
+        fd, tmp = _atomic_output(out_path)
+        os.close(fd)
+        try:
+            qsafe_backend.decrypt_file_to(enc_path, tmp, qsafe_secret_key, passphrase)
+            os.replace(tmp, out_path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        enc_path.unlink()
+        return out_path
     out_path = decrypt_stream(enc_path, _dec_name(enc_path), passphrase=passphrase, key_file=key_file)
     enc_path.unlink()
     return out_path
@@ -343,7 +415,15 @@ def _run_parallel(items, fn, workers, desc, logger, verb):
     return result
 
 
-def encrypt_directories(directories, passphrase=None, key_file=None, logger=None, workers=1):
+def encrypt_directories(
+    directories,
+    passphrase=None,
+    key_file=None,
+    logger=None,
+    workers=1,
+    backend="aes",
+    qsafe_recipients=None,
+):
     """
     Encrypt all eligible files in one or more directory trees.
 
@@ -353,9 +433,17 @@ def encrypt_directories(directories, passphrase=None, key_file=None, logger=None
       survive encryption — including across directories.
     * Manifests and existing ``.enc`` files are skipped.
 
+    With ``backend="qsafe"`` each file is encrypted to the given recipient
+    public keys instead; dedup hardlinking is not applied, because Qsafe
+    ciphertext is non-deterministic (fresh ephemeral keys per file).
+
     Returns:
         DirectoryResult: counts of encrypted and failed files.
     """
+    if backend == "qsafe":
+        return _encrypt_directories_qsafe(directories, qsafe_recipients or [], logger, workers)
+    if backend != "aes":
+        raise ValueError(f"Unknown encryption backend: {backend!r}. Use 'aes' or 'qsafe'.")
     key = EncryptionKey.create(passphrase=passphrase, key_file=key_file)
 
     # Group paths by inode so each distinct content is encrypted once.
@@ -385,17 +473,68 @@ def encrypt_directories(directories, passphrase=None, key_file=None, logger=None
     )
 
 
-def encrypt_directory(directory, passphrase=None, key_file=None, logger=None, workers=1):
+def _encrypt_directories_qsafe(directories, recipients, logger, workers):
+    """Qsafe backend for ``encrypt_directories`` — per-file, no dedup."""
+    if not recipients:
+        raise ValueError(
+            "Qsafe backend requires at least one recipient public key ([ENCRYPTION] qsafe_recipients)"
+        )
+    if not qsafe_backend.is_available():
+        raise RuntimeError(
+            "Qsafe backend selected but neither the qsafe Python bindings nor "
+            "the qsafe CLI are available. Install Qsafe or set backend = aes."
+        )
+    if logger:
+        logger.info(f"Qsafe engine: {qsafe_backend.engine_description()}")
+
+    files: list[Path] = []
+    for directory in directories:
+        for f in sorted(Path(directory).rglob("*")):
+            if not f.is_file() or f.is_symlink() or f.suffix == ".enc" or _is_manifest(f):
+                continue
+            files.append(f)
+
+    def _one(f):
+        # Return None so _run_parallel counts one per file (a Path is truthy
+        # but not a count).
+        _encrypt_file_qsafe(f, recipients)
+
+    return _run_parallel(files, _one, workers, "Encrypting files (qsafe)", logger, "Encrypted")
+
+
+def encrypt_directory(
+    directory,
+    passphrase=None,
+    key_file=None,
+    logger=None,
+    workers=1,
+    backend="aes",
+    qsafe_recipients=None,
+):
     """Encrypt one directory tree. Returns the number of files encrypted."""
-    result = encrypt_directories([directory], passphrase, key_file, logger, workers)
+    result = encrypt_directories(
+        [directory],
+        passphrase,
+        key_file,
+        logger,
+        workers,
+        backend=backend,
+        qsafe_recipients=qsafe_recipients,
+    )
     if logger:
         logger.info(f"Encrypted {result.succeeded} files in {directory}")
     return result.succeeded
 
 
-def decrypt_directory(directory, passphrase=None, key_file=None, logger=None, workers=1):
+def decrypt_directory(
+    directory, passphrase=None, key_file=None, logger=None, workers=1, qsafe_secret_key=None
+):
     """
     Decrypt all ``.enc`` files in a directory tree.
+
+    The backend of each file is auto-detected from its magic bytes, so an
+    AES and a Qsafe ``.enc`` can sit in the same tree. ``qsafe_secret_key``
+    (with ``passphrase``) is used for any Qsafe files found.
 
     Returns:
         DirectoryResult: counts of decrypted and failed files. A file that
@@ -407,7 +546,7 @@ def decrypt_directory(directory, passphrase=None, key_file=None, logger=None, wo
         return DirectoryResult()
 
     def _decrypt_one(f):
-        decrypt_file(f, passphrase=passphrase, key_file=key_file)
+        decrypt_file(f, passphrase=passphrase, key_file=key_file, qsafe_secret_key=qsafe_secret_key)
 
     result = _run_parallel(files, _decrypt_one, workers, "Decrypting files", logger, "Decrypted")
     if logger:

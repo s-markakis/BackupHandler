@@ -62,16 +62,32 @@ server_side_encryption = None
 sse_kms_key_id = None
 
 [ENCRYPTION]
-# OPTIONAL: Enable AES-256-GCM encryption at rest for backup files (True/False)
+# OPTIONAL: Enable encryption at rest for backup files (True/False)
 enabled = False
-# OPTIONAL: Path to a 32-byte raw key file (takes priority over passphrase)
+# OPTIONAL: Which backend to use (default: aes)
+#   aes   - AES-256-GCM with a local passphrase/key_file (symmetric).
+#   qsafe - Post-quantum public-key encryption via the Qsafe CLI
+#           (X25519 + ML-KEM-1024 + AES-256-GCM). The backup host needs only
+#           recipient PUBLIC keys to encrypt; the passphrase-wrapped secret
+#           key is required only to restore/verify and can live off-host.
+#           Applies to the local backup directory; SSH/S3 client-side
+#           encryption still uses the aes backend.
+backend = aes
+# OPTIONAL (aes): Path to a 32-byte raw key file (takes priority over passphrase)
 key_file = None
-# OPTIONAL: Passphrase for key derivation (PBKDF2-HMAC-SHA256, 600k iterations)
+# OPTIONAL (aes): Passphrase for key derivation (PBKDF2-HMAC-SHA256, 600k iterations)
 # Supports env var syntax: passphrase = ${BACKUP_ENCRYPTION_PASSPHRASE}
 passphrase = None
+# REQUIRED when backend = qsafe: comma-separated recipient PUBLIC key paths.
+# Any one matching secret key can later decrypt (supports an escrow key).
+qsafe_recipients = None
+# OPTIONAL (qsafe, restore/verify only): path to the passphrase-wrapped secret key.
+# The passphrase is taken from 'passphrase' above or $QSAFE_PASSPHRASE.
+qsafe_secret_key = None
 # OPTIONAL: Number of parallel encryption/decryption threads (default: 1)
 workers = 1
 # OPTIONAL: Also encrypt SSH/S3 uploads client-side so plaintext never leaves this host (default: True)
+# Only the aes backend is supported for remote uploads.
 remote = True
 
 [DATABASE]

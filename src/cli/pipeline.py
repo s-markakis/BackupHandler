@@ -20,6 +20,7 @@ from ..preflight import (
     run_preflight,
     write_status_sentinel,
 )
+from ..qsafe_backend import parse_recipients
 from ..retention import cleanup_old_backups
 from ..s3_sync import sync_to_s3
 from ..sync import (
@@ -271,7 +272,14 @@ def _prepare_remote_key(ctx: RunContext):
     remote_key = None
     wants_remote = operation_modes and ({"ssh", "s3"} & set(operation_modes)) and not dry_run
     if wants_remote and (encrypt or config_values.get("encryption_enabled", False)):
-        if config_values.get("encryption_remote", True):
+        if config_values.get("encryption_backend", "aes") == "qsafe":
+            # Fail closed: never fall through to shipping plaintext to a remote.
+            logger.error(
+                "Qsafe backend does not support client-side encryption for SSH/S3 targets yet. "
+                "Use backend = aes for remote modes, or disable the ssh/s3 modes."
+            )
+            mode_failures.append("encryption")
+        elif config_values.get("encryption_remote", True):
             try:
                 remote_key = EncryptionKey.create(
                     passphrase=config_values.get("encryption_passphrase"),
@@ -569,12 +577,17 @@ def _finalize_backup_dirs(ctx: RunContext):
 
     # Encrypt backup files (after manifest save and dedup, before retention)
     encryption_enabled = encrypt or config_values.get("encryption_enabled", False)
+    enc_backend = config_values.get("encryption_backend", "aes")
     enc_passphrase = config_values.get("encryption_passphrase")
     enc_key_file = config_values.get("encryption_key_file")
+    enc_qsafe_recipients = parse_recipients(config_values.get("encryption_qsafe_recipients"))
     enc_workers = config_values.get("encryption_workers", 1)
 
     if encryption_enabled and backup_dirs:
-        if not enc_passphrase and not enc_key_file:
+        if enc_backend == "qsafe" and not enc_qsafe_recipients:
+            logger.error("Qsafe encryption enabled but no 'qsafe_recipients' configured in [ENCRYPTION].")
+            mode_failures.append("encryption")
+        elif enc_backend == "aes" and not enc_passphrase and not enc_key_file:
             logger.error("Encryption enabled but no passphrase or key_file configured in [ENCRYPTION].")
             mode_failures.append("encryption")
         else:
@@ -585,6 +598,8 @@ def _finalize_backup_dirs(ctx: RunContext):
                     key_file=enc_key_file,
                     logger=logger,
                     workers=enc_workers,
+                    backend=enc_backend,
+                    qsafe_recipients=enc_qsafe_recipients,
                 )
                 logger.info(f"Encrypted {enc_result.succeeded} files in {', '.join(backup_dirs)}")
                 if enc_result.failed:

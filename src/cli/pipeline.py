@@ -40,17 +40,22 @@ from .common import CONFIG_PATH, PROJECT_ROOT
 from .notify import _critical_alert, _notify
 
 
-def _run_backup(logger, telegram_bot, notifications, mode_name, backup_fn, config_values=None):
+def _run_backup(logger, telegram_bot, notifications, mode_name, backup_fn, manifest, config_values=None):
     """
     Execute a backup function with standardized notification and error handling.
 
     Wraps the actual backup call in a try/except to ensure failure notifications
-    are always sent, even if the backup raises an unexpected exception. Returns
+    are always sent, even if the backup raises an unexpected exception. Files
+    the backup recorded as failed in ``manifest`` count as a failure too. Returns
     True on success, False on failure so the caller can track partial failures
     and propagate a non-zero exit code.
     """
+    failed_before = manifest.failed_count
     try:
         backup_fn()
+        failed = manifest.failed_count - failed_before
+        if failed:
+            raise RuntimeError(f"{failed} file(s) could not be backed up")
         _notify(
             logger,
             telegram_bot,
@@ -196,6 +201,7 @@ def _run_local_mode(ctx: RunContext):
                     exclude_patterns=exclude_patterns,
                     manifest=manifest,
                 ),
+                manifest,
                 config_values=config_values,
             ):
                 mode_failures.append("local-incremental")
@@ -219,6 +225,7 @@ def _run_local_mode(ctx: RunContext):
                     exclude_patterns=exclude_patterns,
                     manifest=manifest,
                 ),
+                manifest,
                 config_values=config_values,
             ):
                 mode_failures.append("local-differential")
@@ -243,6 +250,7 @@ def _run_local_mode(ctx: RunContext):
                     parallel_copies=parallel_copies,
                     send_zip_password=config_values.get("send_zip_password", True),
                 ),
+                manifest,
                 config_values=config_values,
             ):
                 update_last_full_backup_time()
@@ -830,8 +838,11 @@ def backup_operation(
     if not mode_failures:
         update_last_backup_time()
 
-    # Run retention cleanup
-    if backup_dirs and (max_age_days > 0 or max_count > 0):
+    # Run retention cleanup. Skipped after a failed run: older artefacts may be
+    # the only good copy left.
+    if mode_failures:
+        logger.warning("Skipping retention cleanup because this run had failures.")
+    elif backup_dirs and (max_age_days > 0 or max_count > 0):
         cleanup_old_backups(logger, backup_dirs, max_age_days=max_age_days, max_count=max_count)
 
     # Run post-backup hook

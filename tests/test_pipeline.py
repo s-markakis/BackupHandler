@@ -6,7 +6,7 @@ from unittest import mock
 
 import pytest
 
-from src import utils
+from src import sync, utils
 from src.cli import pipeline
 from src.encryption import decrypt_directory
 
@@ -104,3 +104,42 @@ def test_ssh_mode_uses_config_credentials_when_cli_omits_them(run_env, logger):
         "/keys/id_ed25519",
     )
     assert kwargs["encryption_key"] is None
+
+
+@pytest.mark.parametrize("mode", ["full", "incremental", "differential"])
+def test_file_that_cannot_be_copied_fails_the_run(run_env, logger, mode):
+    """Otherwise the timestamp advances and incrementals never retry the file."""
+    tmp_dir, src, config = run_env
+    real_copy = sync.copy_and_verify
+
+    def copy(source, dest, *a, **kw):
+        if source.name == "b.txt":
+            raise PermissionError(13, "Permission denied", str(source))
+        return real_copy(source, dest, *a, **kw)
+
+    with mock.patch.object(sync, "copy_and_verify", side_effect=copy):
+        rc = pipeline.backup_operation(
+            logger,
+            source_dir=str(src),
+            backup_dirs=[str(tmp_dir / "backup")],
+            operation_modes=["local"],
+            backup_mode=mode,
+            config_values=config,
+        )
+    assert rc == 3
+    assert not utils.TIMESTAMP_FILE.exists()
+    assert not utils.FULL_BACKUP_TIMESTAMP_FILE.exists()
+    assert (tmp_dir / "backup" / "a.txt.enc").exists()  # the other files still made it
+
+
+def test_failed_run_does_not_apply_retention(run_env, logger):
+    """Never delete older good archives on the strength of a broken run."""
+    tmp_dir, src, config = run_env
+    backup = tmp_dir / "backup"
+    backup.mkdir()
+    archive = backup / "backup_20200101_000000.zip"
+    archive.write_text("last good archive")
+    config = {**config, "encryption_enabled": False, "max_age_days": 30}
+    with mock.patch.object(sync, "copy_and_verify", side_effect=OSError("disk error")):
+        assert _run(logger, src, backup, config) == 3
+    assert archive.exists()

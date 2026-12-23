@@ -138,10 +138,13 @@ def _download_from_ssh(
         sftp = ssh.open_sftp()
 
         try:
-            _sftp_download_recursive(sftp, remote_path, local_dir, logger)
+            failed = _sftp_download_recursive(sftp, remote_path, local_dir, logger)
         finally:
             sftp.close()
 
+        if failed:
+            logger.error(f"SSH download incomplete: {failed} item(s) could not be downloaded")
+            return False
         logger.info(f"SSH download complete: {remote_path}")
         return True
     except Exception as e:
@@ -156,8 +159,12 @@ def _sftp_download_recursive(sftp, remote_dir, local_dir, logger):
     Recursively download all files and subdirectories from a remote SFTP path.
 
     Creates the local directory structure as needed and logs each file transfer.
-    Individual file failures are logged but do not abort the overall download.
+    Individual failures are logged but do not abort the overall download.
+
+    Returns:
+        int: Number of files and directories that could not be downloaded.
     """
+    failed = 0
     local_dir = Path(local_dir)
     local_dir.mkdir(parents=True, exist_ok=True)
 
@@ -165,7 +172,7 @@ def _sftp_download_recursive(sftp, remote_dir, local_dir, logger):
         entries = sftp.listdir_attr(remote_dir)
     except Exception as e:
         logger.error(f"Cannot list remote directory {remote_dir}: {e}")
-        return
+        return 1
 
     for entry in entries:
         # A malicious server can return names like "../x" or "a/b".
@@ -176,13 +183,15 @@ def _sftp_download_recursive(sftp, remote_dir, local_dir, logger):
         local_entry = local_dir / entry.filename
 
         if stat.S_ISDIR(entry.st_mode):
-            _sftp_download_recursive(sftp, remote_entry, str(local_entry), logger)
+            failed += _sftp_download_recursive(sftp, remote_entry, str(local_entry), logger)
         else:
             try:
                 sftp.get(remote_entry, str(local_entry))
                 logger.debug(f"Downloaded: {remote_entry}")
             except Exception as e:
                 logger.error(f"Failed to download {remote_entry}: {e}")
+                failed += 1
+    return failed
 
 
 def _download_from_s3(logger, s3_path, local_dir, region=None, access_key=None, secret_key=None):
@@ -347,29 +356,22 @@ def restore_backup(
         # Check if backup contains encrypted files
         has_enc_files = any(from_path.rglob("*.enc"))
         if has_enc_files and (encryption_passphrase or encryption_key_file):
-            logger.info("Encrypted files detected. Decrypting to temporary directory before restore.")
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_path = Path(tmp_dir)
                 # Copy backup to temp dir to avoid modifying original
                 shutil.copytree(from_path, tmp_path / "backup", dirs_exist_ok=True)
-                decrypt_dir = tmp_path / "backup"
-                decrypt_directory(
-                    decrypt_dir, passphrase=encryption_passphrase, key_file=encryption_key_file, logger=logger
+                return _restore_local(
+                    logger,
+                    tmp_path / "backup",
+                    to_path,
+                    timestamp,
+                    encryption_passphrase,
+                    encryption_key_file,
                 )
-                if timestamp:
-                    return _restore_with_manifests(logger, decrypt_dir, to_path, timestamp)
-                else:
-                    return _restore_full_directory(logger, decrypt_dir, to_path)
-        elif has_enc_files:
-            logger.warning(
-                "Encrypted files detected but no encryption passphrase or key_file configured. "
-                "Encrypted files will be copied as-is."
-            )
 
-        if timestamp:
-            return _restore_with_manifests(logger, from_path, to_path, timestamp)
-        else:
-            return _restore_full_directory(logger, from_path, to_path)
+        return _restore_local(
+            logger, from_path, to_path, timestamp, encryption_passphrase, encryption_key_file
+        )
 
     logger.error(f"Unsupported restore source: {from_dir}")
     return False
@@ -418,24 +420,38 @@ def _restore_local(logger, from_path, to_path, timestamp, encryption_passphrase,
     """
     Perform a local restore with automatic encrypted file detection.
 
-    Used as the final restore step after SSH/S3 downloads. Decrypts ``.enc``
-    files in-place (within the temp download directory) if encryption
-    credentials are available, then delegates to full-directory or
-    manifest-based restore.
+    Decrypts ``.enc`` files in-place if encryption credentials are available,
+    so an encrypted ``from_path`` must be a temporary copy. Then delegates to
+    full-directory or manifest-based restore.
+
+    Files that cannot be decrypted are still copied, as ciphertext, but the
+    restore as a whole is reported as failed.
     """
+    all_decrypted = True
     has_enc_files = any(from_path.rglob("*.enc"))
     if has_enc_files and (encryption_passphrase or encryption_key_file):
-        logger.info("Encrypted files detected in downloaded backup. Decrypting before restore.")
-        decrypt_directory(
+        logger.info("Encrypted files detected. Decrypting before restore.")
+        result = decrypt_directory(
             from_path, passphrase=encryption_passphrase, key_file=encryption_key_file, logger=logger
         )
+        if result.failed:
+            logger.error(
+                f"{result.failed} file(s) could not be decrypted (wrong key or corrupted) "
+                "and will be restored as ciphertext (.enc)"
+            )
+            all_decrypted = False
     elif has_enc_files:
-        logger.warning("Encrypted files detected but no encryption credentials. Files will be copied as-is.")
+        logger.error(
+            "Encrypted files detected but no encryption passphrase or key_file configured. "
+            "They will be restored as ciphertext (.enc)."
+        )
+        all_decrypted = False
 
     if timestamp:
-        return _restore_with_manifests(logger, from_path, to_path, timestamp)
+        restored = _restore_with_manifests(logger, from_path, to_path, timestamp)
     else:
-        return _restore_full_directory(logger, from_path, to_path)
+        restored = _restore_full_directory(logger, from_path, to_path)
+    return restored and all_decrypted
 
 
 def _restore_from_zip(logger, zip_path, to_dir):

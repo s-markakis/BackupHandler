@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Post-quantum encryption backend (`[ENCRYPTION] backend = qsafe`).** Encrypts
+  the local backup to recipient *public* keys via the Qsafe CLI (hybrid
+  X25519 + ML-KEM-1024 + AES-256-GCM), so a compromised backup host can create
+  backups but never read them; the passphrase-wrapped secret key is needed only
+  to restore/verify and can live off-host. Multiple recipients are supported
+  (any one secret key — e.g. an escrow key — decrypts). The two backends share
+  the `.enc` extension and are told apart on restore by magic bytes, so an AES
+  and a Qsafe `.enc` can coexist in one tree and restore in a single pass. New
+  `src/qsafe_backend.py`; config keys `backend`, `qsafe_recipients`,
+  `qsafe_secret_key`. SSH/S3 client-side encryption still uses the `aes`
+  backend, and selecting `qsafe` with a remote mode fails closed rather than
+  shipping plaintext.
+
 ### Security
 
 - Telegram bot no longer auto-subscribes any chat that messages it; only

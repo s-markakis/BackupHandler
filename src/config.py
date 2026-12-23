@@ -197,8 +197,17 @@ def extract_config_values(
 
         # Encryption config
         encryption_enabled = config.getboolean("ENCRYPTION", "enabled", fallback=False)
+        encryption_backend = (
+            normalize_none(config.get("ENCRYPTION", "backend", fallback=None)) or "aes"
+        ).lower()
         encryption_key_file = normalize_none(config.get("ENCRYPTION", "key_file", fallback=None))
         encryption_passphrase = normalize_none(config.get("ENCRYPTION", "passphrase", fallback=None))
+        encryption_qsafe_recipients = normalize_none(
+            config.get("ENCRYPTION", "qsafe_recipients", fallback=None)
+        )
+        encryption_qsafe_secret_key = normalize_none(
+            config.get("ENCRYPTION", "qsafe_secret_key", fallback=None)
+        )
         encryption_workers = config.getint("ENCRYPTION", "workers", fallback=1)
         encryption_remote = config.getboolean("ENCRYPTION", "remote", fallback=True)
 
@@ -312,8 +321,11 @@ def extract_config_values(
             "s3_server_side_encryption": s3_server_side_encryption,
             "s3_sse_kms_key_id": s3_sse_kms_key_id,
             "encryption_enabled": encryption_enabled,
+            "encryption_backend": encryption_backend,
             "encryption_key_file": encryption_key_file,
             "encryption_passphrase": encryption_passphrase,
+            "encryption_qsafe_recipients": encryption_qsafe_recipients,
+            "encryption_qsafe_secret_key": encryption_qsafe_secret_key,
             "encryption_workers": max(1, encryption_workers),
             "encryption_remote": encryption_remote,
             "db_mode": config.getboolean("MODES", "db", fallback=False),
@@ -584,12 +596,23 @@ def validate_config(logger, config, require_schedule=False):
         errors.append("Config error: 'enabled' in [ENCRYPTION] must be True or False")
 
     if encryption_enabled:
-        has_key_file = normalize_none(config.get("ENCRYPTION", "key_file", fallback=None))
-        has_passphrase = normalize_none(config.get("ENCRYPTION", "passphrase", fallback=None))
-        if not has_key_file and not has_passphrase:
-            errors.append(
-                "Config error: [ENCRYPTION] is enabled but neither 'key_file' nor 'passphrase' is set"
-            )
+        backend = (normalize_none(config.get("ENCRYPTION", "backend", fallback=None)) or "aes").lower()
+        if backend == "qsafe":
+            has_recipients = normalize_none(config.get("ENCRYPTION", "qsafe_recipients", fallback=None))
+            if not has_recipients:
+                errors.append(
+                    "Config error: [ENCRYPTION] backend = qsafe requires 'qsafe_recipients' "
+                    "(comma-separated recipient public key paths)"
+                )
+        elif backend == "aes":
+            has_key_file = normalize_none(config.get("ENCRYPTION", "key_file", fallback=None))
+            has_passphrase = normalize_none(config.get("ENCRYPTION", "passphrase", fallback=None))
+            if not has_key_file and not has_passphrase:
+                errors.append(
+                    "Config error: [ENCRYPTION] is enabled but neither 'key_file' nor 'passphrase' is set"
+                )
+        else:
+            errors.append(f"Config error: [ENCRYPTION] 'backend' must be 'aes' or 'qsafe', got '{backend}'")
 
     # Validate database fields only when MODES.db = True
     db_enabled = False

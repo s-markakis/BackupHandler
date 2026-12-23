@@ -28,7 +28,7 @@ more-itertools==11.1.0
 multidict==6.9.1
 paramiko==5.0.0
 propcache==0.5.4
-pycparser==3.0
+pycparser==3.11
 pycryptodomex==3.23.0
 PyNaCl==1.6.2
 pyTelegramBotAPI==4.37.0

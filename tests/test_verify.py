@@ -80,3 +80,24 @@ class TestVerification:
         assert all_ok is True
         captured = capsys.readouterr()
         assert "ALL BACKUPS VERIFIED OK" in captured.out
+
+
+def test_encrypted_file_swapped_for_another_of_equal_size_is_corrupt(tmp_dir, logger):
+    """Valid ciphertext under the wrong name authenticates; only the hash tells."""
+    import hashlib
+
+    from src.encryption import encrypt_directory
+    from src.manifest import BackupManifest
+    from src.verify import verify_backup_integrity
+
+    manifest = BackupManifest()
+    for name, text in (("a.txt", "AAAA"), ("b.txt", "BBBB")):
+        (tmp_dir / name).write_text(text)
+        manifest.record_copy(f"/src/{name}", 4, checksum=hashlib.sha256(text.encode()).hexdigest())
+    manifest.save(tmp_dir)
+    encrypt_directory(tmp_dir, passphrase="pw")
+    assert verify_backup_integrity(logger, [str(tmp_dir)], "pw")["verified"] == 2
+
+    (tmp_dir / "a.txt.enc").replace(tmp_dir / "b.txt.enc")
+    result = verify_backup_integrity(logger, [str(tmp_dir)], "pw")
+    assert (result["verified"], result["corrupted"], result["missing"]) == (0, 1, 1)

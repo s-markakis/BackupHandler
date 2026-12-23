@@ -115,3 +115,78 @@ class TestRestorePathSafety:
             assert _restore_with_manifests(logger, backup, tmp_dir / "dest", "20990101_000000")
         assert (tmp_dir / "dest" / "b" / "config.ini").read_text() == "B"
         assert not (tmp_dir / "dest" / "a").exists()
+
+
+class TestRestoreReportsUndecryptableFiles:
+    """A restore that hands back ciphertext must not report success."""
+
+    def _encrypted_backup(self, tmp_dir):
+        from src.encryption import encrypt_directory
+
+        backup = tmp_dir / "backup"
+        backup.mkdir()
+        (backup / "good.txt").write_text("good")
+        (backup / "bad.txt").write_text("bad")
+        encrypt_directory(backup, passphrase="right")
+        return backup
+
+    def test_wrong_passphrase_fails(self, logger, tmp_dir):
+        from src.restore import restore_backup
+
+        backup = self._encrypted_backup(tmp_dir)
+        assert not restore_backup(logger, str(backup), str(tmp_dir / "out"), encryption_passphrase="wrong")
+
+    def test_one_corrupt_file_fails_but_the_rest_is_restored(self, logger, tmp_dir):
+        from src.restore import restore_backup
+
+        backup = self._encrypted_backup(tmp_dir)
+        blob = bytearray((backup / "bad.txt.enc").read_bytes())
+        blob[-1] ^= 1
+        (backup / "bad.txt.enc").write_bytes(blob)
+        assert not restore_backup(logger, str(backup), str(tmp_dir / "out"), encryption_passphrase="right")
+        assert (tmp_dir / "out" / "good.txt").read_text() == "good"
+
+    def test_missing_key_fails(self, logger, tmp_dir):
+        from src.restore import restore_backup
+
+        backup = self._encrypted_backup(tmp_dir)
+        assert not restore_backup(logger, str(backup), str(tmp_dir / "out"))
+
+    def test_downloaded_backup_with_wrong_passphrase_fails(self, logger, tmp_dir):
+        from src.restore import _restore_local
+
+        backup = self._encrypted_backup(tmp_dir)
+        out = tmp_dir / "out"
+        out.mkdir()
+        assert not _restore_local(logger, backup, out, None, "wrong", None)
+
+    def test_right_passphrase_succeeds(self, logger, tmp_dir):
+        from src.restore import restore_backup
+
+        backup = self._encrypted_backup(tmp_dir)
+        assert restore_backup(logger, str(backup), str(tmp_dir / "out"), encryption_passphrase="right")
+        assert (tmp_dir / "out" / "bad.txt").read_text() == "bad"
+
+    def test_failed_sftp_downloads_fail_the_restore(self, logger, tmp_dir):
+        import stat
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from src.restore import _download_from_ssh
+
+        sftp = mock.Mock()
+        sftp.listdir_attr.side_effect = lambda path: {
+            "/bk": [
+                SimpleNamespace(filename="sub", st_mode=stat.S_IFDIR),
+                SimpleNamespace(filename="ok.txt", st_mode=stat.S_IFREG),
+            ],
+            "/bk/sub": [SimpleNamespace(filename="lost.txt", st_mode=stat.S_IFREG)],
+        }[path]
+        sftp.get.side_effect = lambda remote, local: (
+            (_ for _ in ()).throw(OSError("reset")) if "lost" in remote else None
+        )
+        with mock.patch("src.sync.make_ssh_client") as client:
+            client.return_value.open_sftp.return_value = sftp
+            assert not _download_from_ssh(logger, "u@h:/bk", str(tmp_dir / "out"))
+            sftp.get.side_effect = None
+            assert _download_from_ssh(logger, "u@h:/bk", str(tmp_dir / "out"))

@@ -61,6 +61,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Data loss:** retention deleted mirrored source files from the backup.
+  Local backups keep the original mtime, so `max_age_days` removed every
+  top-level file not edited recently and `max_count` kept only N top-level
+  entries. Retention now only touches generated archives and database dumps,
+  dates them by the timestamp in their name, counts each series separately,
+  and is skipped after a failed run.
+- Restore reported success when files could not be decrypted (wrong key,
+  corruption, no key configured) or downloaded over SFTP. It now fails.
+- A local backup in which some files could not be copied was reported as
+  successful and advanced the "last backup" timestamp, so incremental runs
+  never retried those files. It now exits with code 3.
+- `--verify` checks the SHA-256 of encrypted files, not only their size.
 - The installed `backup-handler` command (and therefore the Docker image)
   crashed with `ModuleNotFoundError: main`; the entry point is now
   `src.cli:main` and the wheel contains every module it needs.

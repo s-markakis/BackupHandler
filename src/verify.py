@@ -94,6 +94,7 @@ def verify_backup_integrity(logger, backup_dirs, encryption_passphrase=None, enc
                         logger,
                         enc_candidate,
                         expected_size,
+                        entry.get("checksum"),
                         encryption_passphrase,
                         encryption_key_file,
                         dir_result,
@@ -237,9 +238,14 @@ def _find_encrypted_file(backup_dir, original_path):
     return best_match
 
 
-def _verify_encrypted_file(logger, enc_path, expected_size, passphrase, key_file, dir_result):
+def _verify_encrypted_file(
+    logger, enc_path, expected_size, expected_checksum, passphrase, key_file, dir_result
+):
     """
-    Decrypt an encrypted file to a temporary directory and verify its size.
+    Decrypt an encrypted file to a temporary directory and verify its content.
+
+    Decryption alone proves the file was not altered, but not that it is the
+    right file, so size and SHA-256 are compared with the manifest as well.
 
     The plaintext is streamed into a temp directory, so the backup is never
     modified and memory use does not depend on file size.
@@ -248,12 +254,13 @@ def _verify_encrypted_file(logger, enc_path, expected_size, passphrase, key_file
         logger: Logger instance.
         enc_path (Path): Path to the encrypted file.
         expected_size (int): Expected plaintext file size from the manifest.
+        expected_checksum (str): Expected plaintext SHA-256, or None if not recorded.
         passphrase (str): Encryption passphrase (or None).
         key_file (str): Path to encryption key file (or None).
         dir_result (dict): Per-directory result dict to update counters.
 
     Returns:
-        bool: True if size matches, False otherwise.
+        bool: True if the content matches, False otherwise.
     """
     try:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -271,6 +278,11 @@ def _verify_encrypted_file(logger, enc_path, expected_size, passphrase, key_file
                 )
                 dir_result["corrupted"] += 1
                 dir_result["details"].append(f"SIZE MISMATCH (decrypted): {enc_path.name}")
+                return False
+            if expected_checksum and calculate_checksum(str(decrypted)) != expected_checksum:
+                logger.warning(f"Checksum mismatch for decrypted {enc_path}")
+                dir_result["corrupted"] += 1
+                dir_result["details"].append(f"CHECKSUM MISMATCH (decrypted): {enc_path.name}")
                 return False
             dir_result["verified"] += 1
             return True

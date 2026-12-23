@@ -398,12 +398,13 @@ def decrypt_directory(directory, passphrase=None, key_file=None, logger=None, wo
     Decrypt all ``.enc`` files in a directory tree.
 
     Returns:
-        int: Number of files successfully decrypted.
+        DirectoryResult: counts of decrypted and failed files. A file that
+        fails to decrypt is left in place, still encrypted.
     """
     directory = Path(directory)
     files = [f for f in directory.rglob("*.enc") if f.is_file()]
     if not files:
-        return 0
+        return DirectoryResult()
 
     def _decrypt_one(f):
         decrypt_file(f, passphrase=passphrase, key_file=key_file)
@@ -411,4 +412,4 @@ def decrypt_directory(directory, passphrase=None, key_file=None, logger=None, wo
     result = _run_parallel(files, _decrypt_one, workers, "Decrypting files", logger, "Decrypted")
     if logger:
         logger.info(f"Decrypted {result.succeeded} files in {directory}")
-    return result.succeeded
+    return result

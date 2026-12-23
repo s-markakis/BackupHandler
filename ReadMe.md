@@ -328,8 +328,8 @@ All configuration is consolidated into a single `config/config.ini` file. Sensit
 | `[MODES]` | `db` | No | Enable MySQL database dumps: `True` / `False` |
 | `[HOOKS]` | `pre_backup` | No | Shell command to run before backup (non-zero exit aborts) |
 | `[HOOKS]` | `post_backup` | No | Shell command to run after backup |
-| `[RETENTION]` | `max_age_days` | No | Remove backups older than N days (`0` = disabled) |
-| `[RETENTION]` | `max_count` | No | Keep only N most recent backups per directory (`0` = unlimited) |
+| `[RETENTION]` | `max_age_days` | No | Remove archives and database dumps older than N days (`0` = disabled) |
+| `[RETENTION]` | `max_count` | No | Keep only the N most recent archives / dumps of each database (`0` = unlimited) |
 | `[NOTIFICATIONS]` | `bot` | No | Enable Telegram notifications: `True` / `False` |
 | `[NOTIFICATIONS]` | `receiver_emails` | No | Comma-separated emails, or `None` to disable |
 
@@ -930,14 +930,18 @@ If the backup contains `.enc` files, provide encryption credentials in `config.i
 
 ## Retention Policies
 
-Automatically clean up old backups with two complementary strategies:
+Automatically clean up old ZIP archives (`backup_<timestamp>.zip`) and database dumps
+(`<db>_backup_<timestamp>.sql`), encrypted or not, with two complementary strategies:
 
 | Policy | Config | CLI Override | Description |
 |--------|--------|-------------|-------------|
-| **Age-based** | `[RETENTION] max_age_days = 30` | — | Remove backups older than N days |
-| **Count-based** | `[RETENTION] max_count = 5` | `--retain 5` | Keep only N most recent backups per directory |
+| **Age-based** | `[RETENTION] max_age_days = 30` | — | Remove archives and dumps older than N days |
+| **Count-based** | `[RETENTION] max_count = 5` | `--retain 5` | Keep only the N most recent archives, and the N most recent dumps of each database |
 
-Both policies can be active simultaneously. Retention runs after encryption and deduplication in the backup pipeline.
+Both policies can be active simultaneously. Retention runs after encryption and deduplication in the backup pipeline,
+and is skipped when the run had failures.
+
+Mirrored source files are never touched by retention, however old they are.
 
 ---
 

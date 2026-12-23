@@ -63,6 +63,11 @@ class BackupManifest:
         """Record a failed file operation."""
         self._failed.append({"path": str(file_path), "reason": reason})
 
+    @property
+    def failed_count(self) -> int:
+        """Number of file operations recorded as failed so far."""
+        return len(self._failed)
+
     def save(self, output_dir: Path | str) -> Path:
         """
         Write the manifest JSON to output_dir.

@@ -153,9 +153,10 @@ pre_backup = None
 post_backup = None
 
 [RETENTION]
-# OPTIONAL: Remove backups older than this many days (0 = disabled)
+# OPTIONAL: Remove ZIP archives and database dumps older than this many days (0 = disabled).
+# Mirrored source files are never removed.
 max_age_days = 0
-# OPTIONAL: Keep only the N most recent backups per directory (0 = unlimited)
+# OPTIONAL: Keep only the N most recent archives, and dumps of each database (0 = unlimited)
 max_count = 0
 
 [WEBHOOK]

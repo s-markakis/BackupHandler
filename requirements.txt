@@ -41,6 +41,6 @@ SecretStorage==3.5.0
 six==1.17.0
 tqdm==4.70.1
 typing_extensions==4.16.0
-urllib3==2.8.0
+urllib3==2.8.1
 yarl==1.25.1
 zipp==4.1.0

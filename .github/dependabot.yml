@@ -12,15 +12,6 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
-      runtime:
-        patterns:
-          - "boto3"
-          - "paramiko"
-          - "cryptography"
-          - "requests"
-          - "pyzipper"
-          - "tqdm"
-          - "keyring"
       dev:
         patterns:
           - "ruff"
@@ -30,6 +21,10 @@ updates:
           - "bandit"
           - "pip-audit"
           - "pre-commit"
+      # Everything else moves together: pins depend on each other (boto3/botocore).
+      runtime:
+        patterns:
+          - "*"
 
   - package-ecosystem: github-actions
     directory: /
